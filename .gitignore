@@ -1,0 +1,6 @@
+/target
+/.devenv
+/.direnv
+/data
+*.tar
+.DS_Store

@@ -1,0 +1,67 @@
+[bgp]
+router_id = "192.0.2.2"
+local_asn = 64563
+hold_time_secs = 90
+# Required only when any peer uses mode = "passive"
+listen = "0.0.0.0:179"
+
+[[bgp.peers]]
+name = "router-v4"
+remote_addr = "192.0.2.1:179"
+remote_asn = 64561
+mode = "active"
+ipv4_next_hop = "192.0.2.2"
+families = ["ipv4"]
+
+[[bgp.peers]]
+name = "router-v6"
+remote_addr = "[2001:db8::1]:179"
+remote_asn = 64561
+mode = "active"
+ipv6_next_hop = "2001:db8::2"
+families = ["ipv6"]
+
+[safety]
+reject_default = true
+reject_bogon = true
+min_ipv4_prefixes = 3000
+min_ipv6_prefixes = 800
+max_ipv4_prefix_len = 24
+max_ipv6_prefix_len = 48
+exclude_cidrs = []
+
+[snapshot]
+path = "/data/snapshot.json"
+
+[http]
+listen = "0.0.0.0:8080"
+
+[[sources]]
+name = "apnic-cn"
+type = "apnic"
+action = "include"
+url = "https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest"
+country = "CN"
+include_ipv4 = false
+include_ipv6 = false
+refresh_interval_secs = 21600
+
+[[sources]]
+name = "metacubex-cn"
+type = "cidr_list"
+action = "include"
+url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.list"
+refresh_interval_secs = 21600
+
+# Optional real-time BGP update subscription via RIPE NCC RIS Live.
+# Server-side path_regex cuts incoming stream volume dramatically; client-side
+# ASN filtering additionally matches against ASNs extracted from the APNIC source.
+[stream]
+enabled = true
+url = "wss://ris-live.ripe.net/v1/ws/?client=bgp-feeder"
+path_regex = "(4134|4837|9808|4809|4538|9394|7641|45102|37963|132203|132591)$"
+use_apnic_asns_from = "apnic-cn"
+allow_withdrawals = false
+debounce_secs = 10
+overlay_ttl_secs = 86400
+max_overlay_prefixes = 4096

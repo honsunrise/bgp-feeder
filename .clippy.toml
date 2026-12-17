@@ -1,0 +1,3 @@
+msrv = "1.100"
+avoid-breaking-exported-api = false
+type-complexity-threshold = 300

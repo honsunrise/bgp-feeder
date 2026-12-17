@@ -1,0 +1,62 @@
+[package]
+name = "bgp-feeder"
+version = "0.1.0"
+authors = ["Honsun Zhu <honsun@linux.com>"]
+edition = "2024"
+rust-version = "1.100"
+description = "Lightweight unidirectional BGP-4/MP-BGP route feeder with APNIC, CIDR list, rule engine, and RIPE RIS Live streaming"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/honsunrise/bgp-feeder"
+keywords = ["bgp", "routing", "network", "apnic", "ris-live"]
+categories = ["network-programming", "command-line-utilities"]
+
+[features]
+default = ["aws-lc"]
+aws-lc = ["rustls/aws_lc_rs"]
+ring = ["rustls/ring"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+ipnet = { version = "2", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "gzip",
+  "http2",
+  "rustls-no-provider",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+  "std",
+  "tls12",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+  "connect",
+  "rustls-tls-webpki-roots",
+] }
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

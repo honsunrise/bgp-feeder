@@ -1,0 +1,6 @@
+.git
+.devenv
+assets
+target
+*.tar
+*.json
