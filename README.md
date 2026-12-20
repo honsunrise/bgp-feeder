@@ -160,6 +160,14 @@ docker save bgp-feeder:latest -o bgp-feeder.tar
 
 See [config.example.toml](config.example.toml) for a full annotated configuration. Unknown keys are rejected at parse time (`deny_unknown_fields`) to catch typos before deployment.
 
+### Stream ASN & Transit Filtering
+
+When `[stream]` is enabled, announcements from RIPE RIS Live can be constrained client-side with three composable controls:
+
+- `asns` / `use_apnic_asns_from`: allowed origin ASNs (fail-closed until populated).
+- `exclude_asns`: ASNs rejected as either origin or domestic transit hop (for example global cloud ASNs such as `45102` and `142111` registered under a domestic RIR country code).
+- `trusted_transit_asns`: requires a continuous suffix of allowed, non-excluded ASNs from the origin back to a trusted transit carrier ASN, filtering out overseas PoP announcements advertised solely through foreign transits.
+
 ### Dynamic Passive Peers
 
 Configure `[[bgp.dynamic_peers]]` to accept inbound eBGP connections from routers within `allowed_cidrs`. Setting `remote_asn = 0` accepts any valid non-zero ASN distinct from `local_asn`:

@@ -277,12 +277,11 @@ async fn run_feeder(cfg: Config, once: bool) -> Result<(), Box<dyn std::error::E
     }
 
     let (routes_tx, routes_rx) = watch::channel(Arc::new(initial_prefixes));
-    let initial_filter = match &cfg.stream {
-        Some(stream_cfg) if stream_cfg.has_asn_filter() => {
-            AsnFilter::AllowSet(stream_cfg.asns.iter().copied().collect())
-        },
-        _ => AsnFilter::Disabled,
-    };
+    let empty_sources = BTreeMap::new();
+    let initial_filter = cfg
+        .stream
+        .as_ref()
+        .map_or_else(AsnFilter::disabled, |s| build_stream_filter(s, &empty_sources));
     let (asn_tx, asn_rx) = watch::channel(Arc::new(initial_filter));
     let (recompute_tx, mut recompute_rx) = mpsc::channel::<()>(16);
 
@@ -320,17 +319,9 @@ async fn run_feeder(cfg: Config, once: bool) -> Result<(), Box<dyn std::error::E
             Some(()) = recompute_rx.recv() => {
                 // Always refresh tracked ASN filter as soon as the referenced APNIC source lands.
                 if let Some(stream_cfg) = &cfg.stream {
-                    let filter = if stream_cfg.has_asn_filter() {
-                        let mut combined: AsnSet = stream_cfg.asns.iter().copied().collect();
-                        if let Some(apnic_name) = &stream_cfg.use_apnic_asns_from
-                            && let Some(data) = source_store.read().await.get(apnic_name)
-                        {
-                            combined.extend_set(&data.asns);
-                        }
-                        AsnFilter::AllowSet(combined)
-                    } else {
-                        AsnFilter::Disabled
-                    };
+                    let guard = source_store.read().await;
+                    let filter = build_stream_filter(stream_cfg, &guard);
+                    drop(guard);
                     let _ = asn_tx.send(Arc::new(filter));
                 }
 
@@ -369,6 +360,27 @@ async fn run_feeder(cfg: Config, once: bool) -> Result<(), Box<dyn std::error::E
     }
 
     Ok(())
+}
+
+fn build_stream_filter(
+    stream_cfg: &bgp_feeder::config::RisLiveConfig,
+    store: &BTreeMap<String, SourceData>,
+) -> AsnFilter {
+    if !stream_cfg.has_asn_filter() {
+        return AsnFilter::disabled();
+    }
+    let allow = stream_cfg.has_allow_list().then(|| {
+        let mut combined: AsnSet = stream_cfg.asns.iter().copied().collect();
+        if let Some(apnic_name) = &stream_cfg.use_apnic_asns_from
+            && let Some(data) = store.get(apnic_name)
+        {
+            combined.extend_set(&data.asns);
+        }
+        combined
+    });
+    let exclude: AsnSet = stream_cfg.exclude_asns.iter().copied().collect();
+    let trusted_transit: AsnSet = stream_cfg.trusted_transit_asns.iter().copied().collect();
+    AsnFilter::new(allow, exclude, trusted_transit)
 }
 
 async fn run_source_refresher(
