@@ -1,6 +1,6 @@
 [package]
 name = "bgp-feeder"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Honsun Zhu <honsun@linux.com>"]
 edition = "2024"
 rust-version = "1.100"

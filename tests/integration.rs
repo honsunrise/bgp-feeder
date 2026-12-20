@@ -394,8 +394,14 @@ async fn ris_live_websocket_stream_and_http_status_e2e() {
             .unwrap();
 
         let cn_msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.50","path":[3356,4134],"announcements":[{"prefixes":["114.114.114.0/24","240e:100::/32"]}]}}"#;
+        let cn_customer_msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.50","path":[3356,4134,24429],"announcements":[{"prefixes":["114.115.115.0/24"]}]}}"#;
+        let excluded_origin_msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.51","path":[3356,4134,45102],"announcements":[{"prefixes":["47.87.40.0/24"]}]}}"#;
+        let overseas_transit_msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.51","path":[3356,21859,24429],"announcements":[{"prefixes":["43.109.9.0/24"]}]}}"#;
         let us_msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.51","path":[15169],"announcements":[{"prefixes":["8.8.8.0/24"]}]}}"#;
         ws.send(Message::Text(cn_msg.into())).await.unwrap();
+        ws.send(Message::Text(cn_customer_msg.into())).await.unwrap();
+        ws.send(Message::Text(excluded_origin_msg.into())).await.unwrap();
+        ws.send(Message::Text(overseas_transit_msg.into())).await.unwrap();
         ws.send(Message::Text(us_msg.into())).await.unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
@@ -403,7 +409,13 @@ async fn ris_live_websocket_stream_and_http_status_e2e() {
     let overlay = Arc::new(RwLock::new(LiveOverlay::default()));
     let mut allowed = AsnSet::default();
     allowed.insert(4134);
-    let (_asn_tx, asn_rx) = watch::channel(Arc::new(AsnFilter::AllowSet(allowed)));
+    allowed.insert(24429);
+    allowed.insert(45102);
+    let mut excluded = AsnSet::default();
+    excluded.insert(45102);
+    let mut trusted = AsnSet::default();
+    trusted.insert(4134);
+    let (_asn_tx, asn_rx) = watch::channel(Arc::new(AsnFilter::new(Some(allowed), excluded, trusted)));
     let (recompute_tx, mut recompute_rx) = mpsc::channel(4);
     let status = Arc::new(RwLock::new(FeederStatus::default()));
 
@@ -416,8 +428,10 @@ async fn ris_live_websocket_stream_and_http_status_e2e() {
         url: format!("ws://{ws_addr}/v1/ws/"),
         host: None,
         path_regex: None,
-        asns: vec![4134],
+        asns: vec![4134, 24429, 45102],
         use_apnic_asns_from: None,
+        exclude_asns: vec![45102],
+        trusted_transit_asns: vec![4134],
         prefixes: Vec::new(),
         allow_withdrawals: false,
         debounce_secs: 1,
@@ -440,7 +454,13 @@ async fn ris_live_websocket_stream_and_http_status_e2e() {
         .expect("channel open");
 
     let set = overlay.read().await.to_prefix_set();
-    assert_eq!(set.v4, vec!["114.114.114.0/24".parse::<Ipv4Net>().unwrap()]);
+    assert_eq!(
+        set.v4,
+        vec![
+            "114.114.114.0/24".parse::<Ipv4Net>().unwrap(),
+            "114.115.115.0/24".parse::<Ipv4Net>().unwrap(),
+        ]
+    );
     assert_eq!(set.v6, vec!["240e:100::/32".parse::<Ipv6Net>().unwrap()]);
 
     // Verify HTTP /healthz and /status endpoints, plus R12 fragmented HTTP request.
@@ -468,9 +488,9 @@ async fn ris_live_websocket_stream_and_http_status_e2e() {
     let st_json: serde_json::Value = serde_json::from_str(&st_raw).unwrap();
     assert_eq!(st_json["stream"]["connected"], true);
     assert_eq!(st_json["stream"]["subscribed"], true);
-    assert_eq!(st_json["stream"]["overlay_ipv4"], 1);
+    assert_eq!(st_json["stream"]["overlay_ipv4"], 2);
     assert_eq!(st_json["stream"]["overlay_ipv6"], 1);
-    assert_eq!(st_json["stream"]["announcements_applied"], 2);
+    assert_eq!(st_json["stream"]["announcements_applied"], 3);
 
     handle.abort();
 }
@@ -851,10 +871,10 @@ async fn review_regressions_rules_sources_ris_and_bgp_codec() {
 
     // R3 & R11: Empty AllowSet must fail-closed; multi-observer withdrawal & bogon quota protection.
     let msg = r#"{"type":"ris_message","data":{"type":"UPDATE","host":"rrc00","peer":"192.0.2.9","path":[15169],"announcements":[{"prefixes":["8.8.8.0/24"]}]}}"#;
-    let empty_filter = AsnFilter::AllowSet(AsnSet::default());
+    let empty_filter = AsnFilter::allow_set(AsnSet::default());
     assert_eq!(parse_ris_message(msg, &empty_filter), RisEvent::Other);
     assert!(matches!(
-        parse_ris_message(msg, &AsnFilter::Disabled),
+        parse_ris_message(msg, &AsnFilter::disabled()),
         RisEvent::Update { announced, .. } if announced.len() == 1
     ));
     let err_msg = r#"{"type":"ris_error","data":{"message":"invalid regex"}}"#;
@@ -980,4 +1000,98 @@ prefixes = ["1.0.2.0/24"]
         .exclude_cidrs
         .push("8.8.8.0/24".parse().unwrap());
     assert_ne!(fp1, qs_v4_modified.policy_fingerprint());
+}
+
+#[test]
+fn stream_exclude_asns_and_trusted_transit_validation_and_matching() {
+    let allow: AsnSet = [4134, 4809, 4812, 24429, 37963, 45102].into_iter().collect();
+    let exclude: AsnSet = [45102, 142_111].into_iter().collect();
+    let trusted: AsnSet = [4134, 4809, 4812].into_iter().collect();
+    let filter = AsnFilter::new(Some(allow), exclude.clone(), trusted.clone());
+
+    let mk = |path: &str, prefix: &str| {
+        format!(
+            r#"{{"type":"ris_message","data":{{"type":"UPDATE","host":"rrc00","peer":"192.0.2.1","path":{path},"announcements":[{{"prefixes":["{prefix}"]}}]}}}}"#
+        )
+    };
+
+    // Valid mainland routes: carrier origin, domestic customer, prepending, multi-hop CN, AS_SET.
+    for path in [
+        "[3356, 4134]",
+        "[3356, 4134, 24429]",
+        "[3356, 4134, 24429, 24429]",
+        "[3356, 4809, 4812, 37963]",
+        "[3356, 4134, [24429, 37963]]",
+    ] {
+        assert!(
+            matches!(
+                parse_ris_message(&mk(path, "1.0.2.0/24"), &filter),
+                RisEvent::Update { announced, .. } if announced.len() == 1
+            ),
+            "expected path {path} to be accepted"
+        );
+    }
+
+    // Rejected routes: excluded origin, excluded transit hop, overseas transit, foreign hop in middle,
+    // empty/malformed path, AS_SET containing foreign or excluded ASN.
+    for path in [
+        "[3356, 4134, 45102]",
+        "[3356, 4134, 45102, 24429]",
+        "[3356, 21859, 24429]",
+        "[3333, 6453, 4780, 24429]",
+        "[3356, 4134, 174, 24429]",
+        "[3356, [4134, 174], 24429]",
+        "[3356, 4134, [24429, 45102]]",
+        "[3356, 4134, []]",
+        "[]",
+    ] {
+        assert_eq!(
+            parse_ris_message(&mk(path, "47.87.40.0/24"), &filter),
+            RisEvent::Other,
+            "expected path {path} to be rejected"
+        );
+    }
+
+    // Empty allow set fails closed even when origin is in trusted_transit_asns (startup before APNIC loads).
+    let pre_apnic = AsnFilter::new(Some(AsnSet::default()), exclude, trusted);
+    assert_eq!(
+        parse_ris_message(&mk("[3356, 4134]", "1.0.2.0/24"), &pre_apnic),
+        RisEvent::Other
+    );
+
+    // Config validation: trusted_transit_asns without allow list must be rejected.
+    let invalid_stream = r#"
+[bgp]
+router_id = "192.0.2.2"
+local_asn = 64563
+listen = "0.0.0.0:179"
+
+[[bgp.dynamic_peers]]
+name = "any"
+allowed_cidrs = ["192.0.2.0/24"]
+remote_asn = 0
+ipv4_next_hop = "192.0.2.2"
+families = ["ipv4"]
+
+[[sources]]
+name = "static"
+type = "inline"
+prefixes = ["1.0.2.0/24"]
+
+[stream]
+enabled = true
+trusted_transit_asns = [4134]
+"#;
+    let parsed_invalid: Config = toml::from_str(invalid_stream).expect("toml parses");
+    assert!(parsed_invalid.validate().is_err());
+
+    // policy_fingerprint must change when stream exclude_asns or trusted_transit_asns changes.
+    let mut valid_cfg: Config = toml::from_str(render_preset(PresetKind::RouterOs)).expect("preset parses");
+    valid_cfg.validate().expect("routeros preset valid");
+    let fp_base = valid_cfg.policy_fingerprint();
+    valid_cfg.stream.as_mut().unwrap().exclude_asns.push(132_203);
+    let fp_after_exclude = valid_cfg.policy_fingerprint();
+    assert_ne!(fp_base, fp_after_exclude);
+    valid_cfg.stream.as_mut().unwrap().trusted_transit_asns.push(7641);
+    assert_ne!(fp_after_exclude, valid_cfg.policy_fingerprint());
 }

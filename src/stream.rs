@@ -20,25 +20,89 @@ const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AsnFilter {
-    Disabled,
-    AllowSet(AsnSet),
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AsnFilter {
+    pub allow: Option<AsnSet>,
+    pub exclude: AsnSet,
+    pub trusted_transit: AsnSet,
 }
 
 impl AsnFilter {
-    pub fn allows(&self, asn: u32) -> bool {
-        match self {
-            Self::Disabled => true,
-            Self::AllowSet(set) => set.contains(asn),
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    pub fn allow_set(allow: AsnSet) -> Self {
+        Self {
+            allow: Some(allow),
+            exclude: AsnSet::default(),
+            trusted_transit: AsnSet::default(),
         }
     }
 
-    pub fn tracked_count(&self) -> usize {
-        match self {
-            Self::Disabled => 0,
-            Self::AllowSet(set) => set.len(),
+    pub fn new(allow: Option<AsnSet>, exclude: AsnSet, trusted_transit: AsnSet) -> Self {
+        Self {
+            allow,
+            exclude,
+            trusted_transit,
         }
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.allow.is_none() && self.exclude.is_empty() && self.trusted_transit.is_empty()
+    }
+
+    pub fn tracked_count(&self) -> usize {
+        self.allow.as_ref().map_or(0, AsnSet::len)
+    }
+
+    pub fn matches_path(&self, path: &[serde_json::Value]) -> bool {
+        if self.is_disabled() {
+            return true;
+        }
+        let Some(origin_raw) = path.last() else {
+            return false;
+        };
+        let Some(origins) = extract_hop_asns(origin_raw) else {
+            return false;
+        };
+        if origins.iter().any(|&asn| self.exclude.contains(asn)) {
+            return false;
+        }
+        if let Some(allow) = &self.allow
+            && !origins.iter().all(|&asn| allow.contains(asn))
+        {
+            return false;
+        }
+        if self.trusted_transit.is_empty() {
+            return true;
+        }
+        if origins.iter().any(|&asn| self.trusted_transit.contains(asn)) {
+            return true;
+        }
+        let Some(allow) = &self.allow else {
+            return false;
+        };
+        // Walk backwards from origin across consecutive allowed, non-excluded hops
+        // until a trusted domestic transit ASN is reached.
+        for hop_raw in path[..path.len() - 1].iter().rev() {
+            let Some(hop) = extract_hop_asns(hop_raw) else {
+                return false;
+            };
+            if hop.iter().any(|&asn| self.exclude.contains(asn)) {
+                return false;
+            }
+            if !hop
+                .iter()
+                .all(|&asn| allow.contains(asn) || self.trusted_transit.contains(asn))
+            {
+                return false;
+            }
+            if hop.iter().any(|&asn| self.trusted_transit.contains(asn)) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -172,20 +236,20 @@ pub fn build_subscribe_payload(cfg: &RisLiveConfig) -> serde_json::Value {
     })
 }
 
-fn extract_origin_asns(path: &[serde_json::Value]) -> Vec<u32> {
-    let Some(last) = path.last() else {
-        return Vec::new();
-    };
-    if let Some(n) = last.as_u64() {
-        return u32::try_from(n).into_iter().collect();
+fn extract_hop_asns(hop: &serde_json::Value) -> Option<Vec<u32>> {
+    if let Some(n) = hop.as_u64() {
+        return u32::try_from(n).ok().map(|v| vec![v]);
     }
-    if let Some(arr) = last.as_array() {
-        return arr
-            .iter()
-            .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
-            .collect();
+    let arr = hop.as_array()?;
+    if arr.is_empty() {
+        return None;
     }
-    Vec::new()
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let n = v.as_u64()?;
+        out.push(u32::try_from(n).ok()?);
+    }
+    Some(out)
 }
 
 pub fn parse_ris_message(text: &str, filter: &AsnFilter) -> RisEvent {
@@ -217,20 +281,11 @@ pub fn parse_ris_message(text: &str, filter: &AsnFilter) -> RisEvent {
             };
 
             let mut announced = Vec::new();
-            if !update.announcements.is_empty() {
-                let asn_matches = match filter {
-                    AsnFilter::Disabled => true,
-                    AsnFilter::AllowSet(_) => {
-                        let origins = extract_origin_asns(&update.path);
-                        !origins.is_empty() && origins.iter().all(|&asn| filter.allows(asn))
-                    },
-                };
-                if asn_matches {
-                    for ann in &update.announcements {
-                        for raw in &ann.prefixes {
-                            if let Ok(net) = raw.parse::<IpNet>() {
-                                announced.push(net);
-                            }
+            if !update.announcements.is_empty() && filter.matches_path(&update.path) {
+                for ann in &update.announcements {
+                    for raw in &ann.prefixes {
+                        if let Ok(net) = raw.parse::<IpNet>() {
+                            announced.push(net);
                         }
                     }
                 }

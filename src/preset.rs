@@ -205,8 +205,16 @@ refresh_interval_secs = 21600
 [stream]
 enabled = true
 url = "wss://ris-live.ripe.net/v1/ws/?client=bgp-feeder"
-path_regex = "(4134|4837|9808|4809|4538|9394|7641|45102|37963|132203|132591)$"
+host = "rrc00.ripe.net"
 use_apnic_asns_from = "apnic-cn"
+exclude_asns = [45102, 142111]
+trusted_transit_asns = [
+  4134, 4809, 4812, 4847, 23724,
+  4837, 9929, 4808, 17621, 17622, 17623, 17816,
+  9808, 9394, 24400, 56040, 56041, 56042, 56044, 56046, 56047, 56048,
+  4538, 23910, 23911,
+  7497,
+]
 allow_withdrawals = false
 debounce_secs = 10
 overlay_ttl_secs = 86400

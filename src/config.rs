@@ -235,6 +235,10 @@ pub struct RisLiveConfig {
     #[serde(default)]
     pub use_apnic_asns_from: Option<String>,
     #[serde(default)]
+    pub exclude_asns: Vec<u32>,
+    #[serde(default)]
+    pub trusted_transit_asns: Vec<u32>,
+    #[serde(default)]
     pub prefixes: Vec<String>,
     #[serde(default)]
     pub allow_withdrawals: bool,
@@ -247,8 +251,12 @@ pub struct RisLiveConfig {
 }
 
 impl RisLiveConfig {
-    pub fn has_asn_filter(&self) -> bool {
+    pub fn has_allow_list(&self) -> bool {
         !self.asns.is_empty() || self.use_apnic_asns_from.is_some()
+    }
+
+    pub fn has_asn_filter(&self) -> bool {
+        self.has_allow_list() || !self.exclude_asns.is_empty() || !self.trusted_transit_asns.is_empty()
     }
 }
 
@@ -376,9 +384,21 @@ impl Config {
     }
 
     pub fn policy_fingerprint(&self) -> String {
+        let stream_fp = self.stream.as_ref().filter(|s| s.enabled).map(|s| {
+            serde_json::json!({
+                "host": s.host,
+                "path_regex": s.path_regex,
+                "asns": s.asns,
+                "use_apnic_asns_from": s.use_apnic_asns_from,
+                "exclude_asns": s.exclude_asns,
+                "trusted_transit_asns": s.trusted_transit_asns,
+                "prefixes": s.prefixes,
+            })
+        });
         let payload = serde_json::json!({
             "sources": self.sources,
             "safety": self.safety,
+            "stream": stream_fp,
         });
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
         fnv1a_128_hex(&bytes)
@@ -500,16 +520,22 @@ impl Config {
         }
         if let Some(stream) = &self.stream
             && stream.enabled
-            && let Some(src_name) = &stream.use_apnic_asns_from
         {
-            let found = self
-                .sources
-                .iter()
-                .any(|s| s.name == *src_name && matches!(s.kind, SourceKind::Apnic { .. }));
-            if !found {
-                return Err(ConfigError::Validation(format!(
-                    "stream.use_apnic_asns_from references unknown apnic source '{src_name}'"
-                )));
+            if let Some(src_name) = &stream.use_apnic_asns_from {
+                let found = self
+                    .sources
+                    .iter()
+                    .any(|s| s.name == *src_name && matches!(s.kind, SourceKind::Apnic { .. }));
+                if !found {
+                    return Err(ConfigError::Validation(format!(
+                        "stream.use_apnic_asns_from references unknown apnic source '{src_name}'"
+                    )));
+                }
+            }
+            if !stream.trusted_transit_asns.is_empty() && !stream.has_allow_list() {
+                return Err(ConfigError::Validation(
+                    "stream.trusted_transit_asns requires stream.asns or stream.use_apnic_asns_from".into(),
+                ));
             }
         }
         Ok(())
